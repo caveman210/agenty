@@ -1,4 +1,4 @@
-package com.agenty.triage.agent;
+package com.agenty.triage.agent.structs;
 
 /* *
  * Makes up record formats for the Incident

@@ -1,5 +1,8 @@
 package com.agenty.triage.agent;
 
+import com.agenty.triage.agent.structs.IncidentPayload;
+import com.agenty.triage.agent.structs.TriageResult;
+
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -20,7 +23,6 @@ import java.util.concurrent.TimeUnit;
 @RestController
 @RequestMapping("/api/v1/incidents")
 public class TriageControl {
-
     private final MeterRegistry meterRegistry;
     private final Timer triageLatency;
 
@@ -56,6 +58,8 @@ public class TriageControl {
             category = "TRANSIENT_ANOMALY";
             action = "Route to service backlog; monitor error budget depletion rate.";
         }
+
+        // replace this with a more potent "AI" type thing?
 
         long durationNano = System.nanoTime() - startTime;
         triageLatency.record(durationNano, TimeUnit.NANOSECONDS);

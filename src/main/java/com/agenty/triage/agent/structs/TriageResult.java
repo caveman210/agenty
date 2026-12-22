@@ -1,4 +1,4 @@
-package com.agenty.triage.agent;
+package com.agenty.triage.agent.structs;
 
 public record TriageResult (
 		String severity,
