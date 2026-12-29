@@ -1,12 +1,48 @@
-# Agenty: a triaging agent
-Or, it was what I planned it to be. 
+# Agenty
 
-Basically, its a DevOps project just cause I wanted to know how DevOps projects look like. Written in Go, it utilizes podman for the rootless docker vibe, Prometheus for its time-series monitoring, and SpringBoot for the microservice capabilities. 
+Agenty is a Go incident-triage and lifecycle service built as a learning DevOps project. It currently uses only the Go standard library (`go 1.26.7`, zero external dependencies) and exposes Prometheus-format metrics.
 
-Right now, it is at it's infant stages, very VERY much incomplete in terms of functionalities, utilizing a set of 3 determined rules and such. Right now, it is *NOT* meant to be up there with the great DevOps monitoring tools that exist out there, but we'll get there eventually(hopefully?).
+## Current capabilities (Slice 1 – Incident Core)
 
-Language: ~Java 21 (openjdk)~ Golang (rewrote it as is using AI)
+- **Stateless triage endpoint:** `POST /api/v1/incidents/triage` classifies log text using 3 deterministic rules (`SEV-1` for `FATAL`/`OOM`/`PANIC`, `SEV-2` for `TIMEOUT`/`504`/`DEADLOCK`, `SEV-3` fallback).
+- **Incident lifecycle:** `open -> acknowledged -> investigating -> resolved -> closed`, with controlled reopen (`resolved`/`closed -> open`, requiring a non-empty `note`).
+- **Append-only audit trail:** Every create, assign, and state transition records an immutable audit entry atomically via `Store.WithTx`.
+- **Portable storage interface:** `internal/incident.Store` defines CRUD methods + `WithTx` (with `context.Context`); business rules live in `internal/incident.Service`. Only `MemoryStore` (with rollback-on-error snapshots) is implemented right now.
+- **Actuator & metrics endpoints:**
+  - `GET /actuator/health`
+  - `GET /actuator/info`
+  - `GET /actuator/prometheus` (`agenty_incident_triage_latency_seconds`, `agenty_incident_classified_total`)
 
-Tech Stack: Prometheus, Podman (or Docker, whatever), SpringBoot
+## API endpoints
 
-Hopefully, we'll see where it goes!
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/incidents/triage` | Classify raw log text without creating an incident |
+| `POST` | `/api/v1/incidents` | Create an incident (auto-classifies if `logs` is provided) |
+| `GET` | `/api/v1/incidents` | List incidents (optional `?state=` and `?service=` filters) |
+| `GET` | `/api/v1/incidents/{id}` | Get a single incident |
+| `POST` | `/api/v1/incidents/{id}/assign` | Assign an incident (`assignee`, optional `actor`, `note`) |
+| `POST` | `/api/v1/incidents/{id}/acknowledge` | Transition to `acknowledged` |
+| `POST` | `/api/v1/incidents/{id}/investigate` | Transition to `investigating` |
+| `POST` | `/api/v1/incidents/{id}/resolve` | Transition to `resolved` (sets `resolvedAt`) |
+| `POST` | `/api/v1/incidents/{id}/close` | Transition to `closed` |
+| `POST` | `/api/v1/incidents/{id}/reopen` | Transition back to `open` (requires non-empty `note`) |
+| `GET` | `/api/v1/incidents/{id}/audit` | List append-only audit entries for an incident |
+
+## Run & test
+
+```sh
+# Enter dev environment (or use `nix shell nixpkgs#go`)
+go run ./cmd/agenty          # listens on :8080 (set DEBUG=1 for debug logs)
+go test -race -v ./...
+go vet ./...
+```
+
+[prometheus.yml](prometheus.yml) scrapes `host.containers.internal:8080/actuator/prometheus` every 5 seconds for running Prometheus alongside Agenty in Podman.
+
+## Current limitations
+
+- **In-memory only:** Data is lost on restart (SQLite/Postgres adapters are not implemented yet).
+- **Unauthenticated:** All endpoints are open; `actor` is caller-supplied until auth is implemented.
+- **Deterministic 3-rule classifier:** No webhooks, GitHub integration, on-call scheduling, notifications, UI, or AI analysis yet.
+- **No automated remediation:** Recommendations are text only; nothing is executed.

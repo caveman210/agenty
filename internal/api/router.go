@@ -4,6 +4,9 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"agenty/internal/incident"
+	"agenty/internal/models"
 )
 
 type statusRecorder struct {
@@ -16,10 +19,11 @@ func (sr *statusRecorder) WriteHeader(code int) {
 	sr.ResponseWriter.WriteHeader(code)
 }
 
-// NewRouter builds the HTTP router exposing triage and actuator endpoints.
+// NewRouter builds the HTTP router exposing triage, incident core, and actuator endpoints.
 func NewRouter() http.Handler {
 	mux := http.NewServeMux()
 	triage := NewTriageHandler()
+	incidents := NewIncidentHandler(incident.NewService(incident.NewMemoryStore()), triage)
 
 	// Actuator health endpoint.
 	mux.HandleFunc("GET /actuator/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -36,8 +40,20 @@ func NewRouter() http.Handler {
 	// Actuator prometheus metrics endpoint.
 	mux.HandleFunc("GET /actuator/prometheus", triage.PrometheusMetrics)
 
-	// Incident triage endpoint.
+	// Existing stateless triage endpoint.
 	mux.HandleFunc("POST /api/v1/incidents/triage", triage.TriageIncident)
+
+	// Slice 1 incident lifecycle endpoints (unauthenticated for now).
+	mux.HandleFunc("POST /api/v1/incidents", incidents.Create)
+	mux.HandleFunc("GET /api/v1/incidents", incidents.List)
+	mux.HandleFunc("GET /api/v1/incidents/{id}", incidents.Get)
+	mux.HandleFunc("POST /api/v1/incidents/{id}/assign", incidents.Assign)
+	mux.HandleFunc("POST /api/v1/incidents/{id}/acknowledge", incidents.Transition(models.StateAcknowledged))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/investigate", incidents.Transition(models.StateInvestigating))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/resolve", incidents.Transition(models.StateResolved))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/close", incidents.Transition(models.StateClosed))
+	mux.HandleFunc("POST /api/v1/incidents/{id}/reopen", incidents.Transition(models.StateOpen))
+	mux.HandleFunc("GET /api/v1/incidents/{id}/audit", incidents.Audit)
 
 	return requestLogger(mux)
 }
