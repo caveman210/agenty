@@ -23,7 +23,7 @@ func (sr *statusRecorder) WriteHeader(code int) {
 func NewRouter() http.Handler {
 	mux := http.NewServeMux()
 	triage := NewTriageHandler()
-	incidents := NewIncidentHandler(incident.NewMemoryStore(), triage)
+	incidents := NewIncidentHandler(incident.NewService(incident.NewMemoryStore()), triage)
 
 	// Actuator health endpoint.
 	mux.HandleFunc("GET /actuator/health", func(w http.ResponseWriter, _ *http.Request) {

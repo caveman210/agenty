@@ -12,13 +12,13 @@ import (
 
 // IncidentHandler exposes unauthenticated Slice 1 incident lifecycle endpoints.
 type IncidentHandler struct {
-	store  incident.Store
-	triage *TriageHandler
+	service *incident.Service
+	triage  *TriageHandler
 }
 
-// NewIncidentHandler wires an incident Store and triage metrics handler.
-func NewIncidentHandler(store incident.Store, triage *TriageHandler) *IncidentHandler {
-	return &IncidentHandler{store: store, triage: triage}
+// NewIncidentHandler wires an incident Service and triage metrics handler.
+func NewIncidentHandler(service *incident.Service, triage *TriageHandler) *IncidentHandler {
+	return &IncidentHandler{service: service, triage: triage}
 }
 
 type createIncidentRequest struct {
@@ -60,7 +60,7 @@ func (h *IncidentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		h.triage.recordMetrics(service, severity, time.Since(start))
 	}
 
-	inc, err := h.store.Create(incident.CreateInput{
+	inc, err := h.service.Create(r.Context(), incident.CreateInput{
 		Title:         req.Title,
 		Description:   req.Description,
 		Service:       req.Service,
@@ -84,7 +84,7 @@ func (h *IncidentHandler) List(w http.ResponseWriter, r *http.Request) {
 		State:   models.IncidentState(strings.TrimSpace(q.Get("state"))),
 		Service: q.Get("service"),
 	}
-	items, err := h.store.List(filter)
+	items, err := h.service.List(r.Context(), filter)
 	if err != nil {
 		writeIncidentError(w, err)
 		return
@@ -94,7 +94,7 @@ func (h *IncidentHandler) List(w http.ResponseWriter, r *http.Request) {
 
 // Get handles GET /api/v1/incidents/{id}.
 func (h *IncidentHandler) Get(w http.ResponseWriter, r *http.Request) {
-	inc, err := h.store.Get(r.PathValue("id"))
+	inc, err := h.service.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeIncidentError(w, err)
 		return
@@ -109,7 +109,7 @@ func (h *IncidentHandler) Assign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	inc, err := h.store.Assign(r.PathValue("id"), req.Assignee, req.Actor, req.Note)
+	inc, err := h.service.Assign(r.Context(), r.PathValue("id"), req.Assignee, req.Actor, req.Note)
 	if err != nil {
 		writeIncidentError(w, err)
 		return
@@ -125,7 +125,7 @@ func (h *IncidentHandler) Transition(target models.IncidentState) http.HandlerFu
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		inc, err := h.store.Transition(r.PathValue("id"), target, req.Actor, req.Note)
+		inc, err := h.service.Transition(r.Context(), r.PathValue("id"), target, req.Actor, req.Note)
 		if err != nil {
 			writeIncidentError(w, err)
 			return
@@ -136,7 +136,7 @@ func (h *IncidentHandler) Transition(target models.IncidentState) http.HandlerFu
 
 // Audit handles GET /api/v1/incidents/{id}/audit.
 func (h *IncidentHandler) Audit(w http.ResponseWriter, r *http.Request) {
-	entries, err := h.store.Audit(r.PathValue("id"))
+	entries, err := h.service.Audit(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeIncidentError(w, err)
 		return

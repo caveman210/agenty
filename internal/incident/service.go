@@ -1,0 +1,241 @@
+package incident
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"agenty/internal/models"
+)
+
+// allowedTransitions defines the legal incident lifecycle state graph.
+var allowedTransitions = map[models.IncidentState]map[models.IncidentState]bool{
+	models.StateOpen: {
+		models.StateAcknowledged:  true,
+		models.StateInvestigating: true,
+		models.StateResolved:      true,
+	},
+	models.StateAcknowledged: {
+		models.StateInvestigating: true,
+		models.StateResolved:      true,
+	},
+	models.StateInvestigating: {
+		models.StateResolved: true,
+	},
+	models.StateResolved: {
+		models.StateClosed: true,
+		models.StateOpen:   true,
+	},
+	models.StateClosed: {
+		models.StateOpen: true,
+	},
+}
+
+// CreateInput holds caller-supplied fields used to create an incident.
+type CreateInput struct {
+	Title         string
+	Description   string
+	Service       string
+	Env           string
+	Severity      string
+	CauseCategory string
+	ActionRec     string
+	Actor         string
+}
+
+// Service enforces incident lifecycle rules and writes audit entries atomically via Store.WithTx.
+type Service struct {
+	store     Store
+	nextIncID atomic.Uint64
+	nextAudID atomic.Uint64
+}
+
+// NewService creates a Service backed by the given Store.
+func NewService(store Store) *Service {
+	return &Service{store: store}
+}
+
+// Create validates input, stores a new open incident, and records a creation audit entry atomically.
+func (s *Service) Create(ctx context.Context, in CreateInput) (models.Incident, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return models.Incident{}, fmt.Errorf("%w: title is required", ErrValidation)
+	}
+	service := strings.TrimSpace(in.Service)
+	if service == "" {
+		service = "unknown"
+	}
+	actor := normalizeActor(in.Actor)
+	now := time.Now().UTC()
+
+	inc := models.Incident{
+		ID:            fmt.Sprintf("inc-%d", s.nextIncID.Add(1)),
+		Title:         title,
+		Description:   strings.TrimSpace(in.Description),
+		Service:       service,
+		Env:           strings.TrimSpace(in.Env),
+		Severity:      strings.TrimSpace(in.Severity),
+		CauseCategory: strings.TrimSpace(in.CauseCategory),
+		ActionRec:     strings.TrimSpace(in.ActionRec),
+		State:         models.StateOpen,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+
+	err := s.store.WithTx(ctx, func(tx Store) error {
+		if err := tx.Create(ctx, &inc); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, s.newAudit(inc.ID, "created", actor, "", models.StateOpen, inc.Title, now))
+	})
+	if err != nil {
+		return models.Incident{}, err
+	}
+	return cloneIncident(inc), nil
+}
+
+// Get returns the incident with the given ID.
+func (s *Service) Get(ctx context.Context, id string) (models.Incident, error) {
+	inc, err := s.store.Get(ctx, id)
+	if err != nil {
+		return models.Incident{}, err
+	}
+	return cloneIncident(*inc), nil
+}
+
+// List returns incidents matching the provided filter, newest first.
+func (s *Service) List(ctx context.Context, filter ListFilter) ([]models.Incident, error) {
+	items, err := s.store.List(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.Incident, len(items))
+	for i, item := range items {
+		out[i] = cloneIncident(*item)
+	}
+	return out, nil
+}
+
+// Assign updates an incident's assignee and appends an audit entry atomically.
+func (s *Service) Assign(ctx context.Context, id, assignee, actor, note string) (models.Incident, error) {
+	assignee = strings.TrimSpace(assignee)
+	if assignee == "" {
+		return models.Incident{}, fmt.Errorf("%w: assignee is required", ErrValidation)
+	}
+	actor = normalizeActor(actor)
+	note = strings.TrimSpace(note)
+	now := time.Now().UTC()
+
+	var updated models.Incident
+	err := s.store.WithTx(ctx, func(tx Store) error {
+		inc, err := tx.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		inc.Assignee = assignee
+		inc.UpdatedAt = now
+		if err := tx.Update(ctx, inc); err != nil {
+			return err
+		}
+
+		entryNote := fmt.Sprintf("assigned to %s", assignee)
+		if note != "" {
+			entryNote = fmt.Sprintf("%s: %s", entryNote, note)
+		}
+		if err := tx.AppendAudit(ctx, s.newAudit(id, "assigned", actor, inc.State, inc.State, entryNote, now)); err != nil {
+			return err
+		}
+		updated = cloneIncident(*inc)
+		return nil
+	})
+	if err != nil {
+		return models.Incident{}, err
+	}
+	return updated, nil
+}
+
+// Transition validates and applies a state change with an audit entry atomically.
+func (s *Service) Transition(ctx context.Context, id string, to models.IncidentState, actor, note string) (models.Incident, error) {
+	if !to.IsValid() {
+		return models.Incident{}, fmt.Errorf("%w: invalid target state %q", ErrValidation, to)
+	}
+	actor = normalizeActor(actor)
+	note = strings.TrimSpace(note)
+	now := time.Now().UTC()
+
+	var updated models.Incident
+	err := s.store.WithTx(ctx, func(tx Store) error {
+		inc, err := tx.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		from := inc.State
+		if !allowedTransitions[from][to] {
+			return fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, from, to)
+		}
+
+		// Controlled reopen from resolved or closed requires an explicit note.
+		action := string(to)
+		if to == models.StateOpen && (from == models.StateResolved || from == models.StateClosed) {
+			if note == "" {
+				return fmt.Errorf("%w: note is required to reopen an incident", ErrValidation)
+			}
+			action = "reopened"
+			inc.ResolvedAt = nil
+		} else if to == models.StateResolved {
+			resolvedAt := now
+			inc.ResolvedAt = &resolvedAt
+		}
+
+		inc.State = to
+		inc.UpdatedAt = now
+		if err := tx.Update(ctx, inc); err != nil {
+			return err
+		}
+		if err := tx.AppendAudit(ctx, s.newAudit(id, action, actor, from, to, note, now)); err != nil {
+			return err
+		}
+		updated = cloneIncident(*inc)
+		return nil
+	})
+	if err != nil {
+		return models.Incident{}, err
+	}
+	return updated, nil
+}
+
+// Audit returns the append-only audit entries for an incident.
+func (s *Service) Audit(ctx context.Context, id string) ([]models.AuditEntry, error) {
+	entries, err := s.store.ListAudit(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.AuditEntry, len(entries))
+	for i, e := range entries {
+		out[i] = *e
+	}
+	return out, nil
+}
+
+func (s *Service) newAudit(incidentID, action, actor string, from, to models.IncidentState, note string, ts time.Time) *models.AuditEntry {
+	return &models.AuditEntry{
+		ID:         fmt.Sprintf("aud-%d", s.nextAudID.Add(1)),
+		IncidentID: incidentID,
+		Action:     action,
+		Actor:      actor,
+		FromState:  from,
+		ToState:    to,
+		Note:       note,
+		Timestamp:  ts,
+	}
+}
+
+func normalizeActor(actor string) string {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return "anonymous"
+	}
+	return actor
+}
