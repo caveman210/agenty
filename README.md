@@ -33,10 +33,14 @@ Agenty is a Go incident-triage and lifecycle service built as a learning DevOps 
 
 ```sh
 # Enter dev environment (or use `nix shell nixpkgs#go`)
-go run ./cmd/agenty          # listens on :8080 (set DEBUG=1 for debug logs)
+AGENTY_STORE=memory go run ./cmd/agenty   # listens on :8080 (set DEBUG=1 for debug logs)
 go test -race -v ./...
 go vet ./...
 ```
+
+Configuration:
+- `AGENTY_STORE`: storage backend selector (default: `memory`; currently only `memory` is implemented, and unknown values fail startup).
+- `DEBUG`: any non-empty value enables debug logging.
 
 [prometheus.yml](prometheus.yml) scrapes `host.containers.internal:8080/actuator/prometheus` every 5 seconds for running Prometheus alongside Agenty in Podman.
 

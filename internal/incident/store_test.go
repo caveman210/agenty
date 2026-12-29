@@ -1,3 +1,10 @@
+/**
+ * @file internal/incident/store_test.go
+ * @brief Unit tests for incident.Service lifecycle rules and MemoryStore.WithTx rollback.
+ * @details Covers the full state-transition matrix, controlled reopen requiring a note
+ *          and clearing resolvedAt, copy-safe append-only audit reads, and atomic
+ *          rollback when a transaction returns an error.
+ */
 package incident
 
 import (

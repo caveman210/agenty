@@ -1,3 +1,10 @@
+/**
+ * @file internal/api/router.go
+ * @brief HTTP route table and request-logging middleware.
+ * @details Receives an incident.Store from app.New, wraps it in incident.Service,
+ *          and registers all actuator, triage, and Slice 1 incident lifecycle routes.
+ *          Wiring: app.New -> api.NewRouter(store) -> requestLogger(mux).
+ */
 package api
 
 import (
@@ -20,10 +27,10 @@ func (sr *statusRecorder) WriteHeader(code int) {
 }
 
 // NewRouter builds the HTTP router exposing triage, incident core, and actuator endpoints.
-func NewRouter() http.Handler {
+func NewRouter(store incident.Store) http.Handler {
 	mux := http.NewServeMux()
 	triage := NewTriageHandler()
-	incidents := NewIncidentHandler(incident.NewService(incident.NewMemoryStore()), triage)
+	incidents := NewIncidentHandler(incident.NewService(store), triage)
 
 	// Actuator health endpoint.
 	mux.HandleFunc("GET /actuator/health", func(w http.ResponseWriter, _ *http.Request) {

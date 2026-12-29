@@ -1,3 +1,12 @@
+/**
+ * @file internal/api/triage.go
+ * @brief Stateless 3-rule log classifier and Prometheus text-format metrics exporter.
+ * @details File layout:
+ *          1. TriageHandler state and constructor (mutex-guarded counter + histogram).
+ *          2. classifyLogs: shared deterministic SEV-1/SEV-2/SEV-3 rules (reused by IncidentHandler.Create).
+ *          3. TriageIncident: POST /api/v1/incidents/triage HTTP handler.
+ *          4. recordMetrics & PrometheusMetrics: GET /actuator/prometheus exporter.
+ */
 package api
 
 import (
@@ -11,6 +20,8 @@ import (
 
 	"agenty/internal/models"
 )
+
+// --- 1. Metrics state and constructor ---
 
 const appName = "agenty-triage-agent"
 
@@ -38,6 +49,8 @@ func NewTriageHandler() *TriageHandler {
 	}
 }
 
+// --- 2. Deterministic classifier ---
+
 // classifyLogs applies the 3 deterministic triage rules to log text.
 func classifyLogs(logs string) (severity, category, action string) {
 	log := strings.ToUpper(logs)
@@ -49,6 +62,8 @@ func classifyLogs(logs string) (severity, category, action string) {
 	}
 	return "SEV-3", "TRANSIENT_ANOMALY", "Route to service backlog; monitor error budget depletion rate."
 }
+
+// --- 3. Triage HTTP handler ---
 
 // TriageIncident handles POST /api/v1/incidents/triage using the 3 deterministic rules.
 func (h *TriageHandler) TriageIncident(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +92,8 @@ func (h *TriageHandler) TriageIncident(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, result)
 }
+
+// --- 4. Metrics recording and exposition ---
 
 func (h *TriageHandler) recordMetrics(service, severity string, duration time.Duration) {
 	secs := duration.Seconds()

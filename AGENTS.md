@@ -19,6 +19,12 @@
 7. Show the full diff.
 8. Update docs only for what actually changed.
 
+## Documentation & comments
+- Add a Doxygen-style header (`@file`, `@brief`, `@details`) to every new Go file explaining its purpose, layout, and how it wires into the rest of the app.
+- For longer files, organize code with numbered section markers (`// --- 1. ... ---`).
+- Keep file headers, section markers, and wiring notes updated whenever a file is edited.
+- Only document actual behavior; do not add speculative or bloated comments.
+
 ## Current focus
 We are building **Slice 1 – Incident Core** only.
 Do not start event ingestion, GitHub integration, on-call, or AI features until Slice 1 is marked complete by the human.

@@ -1,3 +1,10 @@
+/**
+ * @file internal/models/incidents.go
+ * @brief Shared data transfer objects and domain types for incidents and triage.
+ * @details Holds pure structs and constants with no dependencies on HTTP or storage:
+ *          - IncidentPayload / TriageResult: used by POST /api/v1/incidents/triage.
+ *          - IncidentState / Incident / AuditEntry: used by internal/incident and internal/api.
+ */
 package models
 
 import "time"

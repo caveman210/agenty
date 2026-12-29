@@ -1,3 +1,7 @@
+/**
+ * @file internal/api/incidents_test.go
+ * @brief End-to-end HTTP tests for the Slice 1 incident lifecycle, audit trail, filters, and error codes.
+ */
 package api
 
 import (
@@ -8,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"agenty/internal/incident"
 	"agenty/internal/models"
 )
 
@@ -23,7 +28,7 @@ func doJSON(t *testing.T, router http.Handler, method, path, body string) *httpt
 }
 
 func TestIncidentLifecycleAPI(t *testing.T) {
-	router := NewRouter()
+	router := NewRouter(incident.NewMemoryStore())
 
 	// Create incident with logs so classification runs automatically.
 	rec := doJSON(t, router, http.MethodPost, "/api/v1/incidents",
