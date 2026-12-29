@@ -1,5 +1,7 @@
 package models
 
+import "time"
+
 // IncidentPayload matches the incoming JSON payload for triage requests.
 type IncidentPayload struct {
 	Service string `json:"service"`
@@ -13,4 +15,54 @@ type TriageResult struct {
 	CauseCategory       string  `json:"causeCategory"`
 	ActionRec           string  `json:"actionRec"`
 	InterferenceLatency float64 `json:"interferenceLatency"`
+}
+
+// IncidentState represents a valid lifecycle state of an incident.
+type IncidentState string
+
+const (
+	StateOpen          IncidentState = "open"
+	StateAcknowledged  IncidentState = "acknowledged"
+	StateInvestigating IncidentState = "investigating"
+	StateResolved      IncidentState = "resolved"
+	StateClosed        IncidentState = "closed"
+)
+
+// IsValid reports whether s is a recognized incident lifecycle state.
+func (s IncidentState) IsValid() bool {
+	switch s {
+	case StateOpen, StateAcknowledged, StateInvestigating, StateResolved, StateClosed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Incident represents a tracked operational incident and its current state.
+type Incident struct {
+	ID            string        `json:"id"`
+	Title         string        `json:"title"`
+	Description   string        `json:"description"`
+	Service       string        `json:"service"`
+	Env           string        `json:"environment"`
+	Severity      string        `json:"severity"`
+	CauseCategory string        `json:"causeCategory"`
+	ActionRec     string        `json:"actionRec"`
+	State         IncidentState `json:"state"`
+	Assignee      string        `json:"assignee,omitempty"`
+	CreatedAt     time.Time     `json:"createdAt"`
+	UpdatedAt     time.Time     `json:"updatedAt"`
+	ResolvedAt    *time.Time    `json:"resolvedAt,omitempty"`
+}
+
+// AuditEntry is an immutable append-only record of an incident action.
+type AuditEntry struct {
+	ID         string        `json:"id"`
+	IncidentID string        `json:"incidentId"`
+	Action     string        `json:"action"`
+	Actor      string        `json:"actor"`
+	FromState  IncidentState `json:"fromState,omitempty"`
+	ToState    IncidentState `json:"toState,omitempty"`
+	Note       string        `json:"note,omitempty"`
+	Timestamp  time.Time     `json:"timestamp"`
 }

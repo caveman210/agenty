@@ -1,0 +1,158 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"agenty/internal/incident"
+	"agenty/internal/models"
+)
+
+// IncidentHandler exposes unauthenticated Slice 1 incident lifecycle endpoints.
+type IncidentHandler struct {
+	store  incident.Store
+	triage *TriageHandler
+}
+
+// NewIncidentHandler wires an incident Store and triage metrics handler.
+func NewIncidentHandler(store incident.Store, triage *TriageHandler) *IncidentHandler {
+	return &IncidentHandler{store: store, triage: triage}
+}
+
+type createIncidentRequest struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Service     string `json:"service"`
+	Logs        string `json:"logs"`
+	Env         string `json:"environment"`
+	Actor       string `json:"actor"`
+}
+
+type assignRequest struct {
+	Assignee string `json:"assignee"`
+	Actor    string `json:"actor"`
+	Note     string `json:"note"`
+}
+
+type transitionRequest struct {
+	Actor string `json:"actor"`
+	Note  string `json:"note"`
+}
+
+// Create handles POST /api/v1/incidents (unauthenticated for Slice 1).
+func (h *IncidentHandler) Create(w http.ResponseWriter, r *http.Request) {
+	var req createIncidentRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var severity, category, action string
+	if strings.TrimSpace(req.Logs) != "" {
+		start := time.Now()
+		severity, category, action = classifyLogs(req.Logs)
+		service := strings.TrimSpace(req.Service)
+		if service == "" {
+			service = "unknown"
+		}
+		h.triage.recordMetrics(service, severity, time.Since(start))
+	}
+
+	inc, err := h.store.Create(incident.CreateInput{
+		Title:         req.Title,
+		Description:   req.Description,
+		Service:       req.Service,
+		Env:           req.Env,
+		Severity:      severity,
+		CauseCategory: category,
+		ActionRec:     action,
+		Actor:         req.Actor,
+	})
+	if err != nil {
+		writeIncidentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, inc)
+}
+
+// List handles GET /api/v1/incidents with optional state and service filters.
+func (h *IncidentHandler) List(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := incident.ListFilter{
+		State:   models.IncidentState(strings.TrimSpace(q.Get("state"))),
+		Service: q.Get("service"),
+	}
+	items, err := h.store.List(filter)
+	if err != nil {
+		writeIncidentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+// Get handles GET /api/v1/incidents/{id}.
+func (h *IncidentHandler) Get(w http.ResponseWriter, r *http.Request) {
+	inc, err := h.store.Get(r.PathValue("id"))
+	if err != nil {
+		writeIncidentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inc)
+}
+
+// Assign handles POST /api/v1/incidents/{id}/assign (unauthenticated for Slice 1).
+func (h *IncidentHandler) Assign(w http.ResponseWriter, r *http.Request) {
+	var req assignRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	inc, err := h.store.Assign(r.PathValue("id"), req.Assignee, req.Actor, req.Note)
+	if err != nil {
+		writeIncidentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inc)
+}
+
+// Transition returns a handler that transitions an incident to the target state.
+func (h *IncidentHandler) Transition(target models.IncidentState) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req transitionRequest
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		inc, err := h.store.Transition(r.PathValue("id"), target, req.Actor, req.Note)
+		if err != nil {
+			writeIncidentError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, inc)
+	}
+}
+
+// Audit handles GET /api/v1/incidents/{id}/audit.
+func (h *IncidentHandler) Audit(w http.ResponseWriter, r *http.Request) {
+	entries, err := h.store.Audit(r.PathValue("id"))
+	if err != nil {
+		writeIncidentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+func writeIncidentError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, incident.ErrNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, incident.ErrInvalidTransition):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, incident.ErrValidation):
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "internal server error")
+	}
+}

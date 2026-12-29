@@ -38,6 +38,18 @@ func NewTriageHandler() *TriageHandler {
 	}
 }
 
+// classifyLogs applies the 3 deterministic triage rules to log text.
+func classifyLogs(logs string) (severity, category, action string) {
+	log := strings.ToUpper(logs)
+	if strings.Contains(log, "FATAL") || strings.Contains(log, "OOM") || strings.Contains(log, "PANIC") {
+		return "SEV-1", "INFRASTRUCTURE_FAILURE", "Trigger automated container restart and notify on-call SRE via PagerDuty."
+	}
+	if strings.Contains(log, "TIMEOUT") || strings.Contains(log, "504") || strings.Contains(log, "DEADLOCK") {
+		return "SEV-2", "DOWNSTREAM_DEGRADATION", "Scale upstream replicas and inspect downstream connection pools."
+	}
+	return "SEV-3", "TRANSIENT_ANOMALY", "Route to service backlog; monitor error budget depletion rate."
+}
+
 // TriageIncident handles POST /api/v1/incidents/triage using the 3 deterministic rules.
 func (h *TriageHandler) TriageIncident(w http.ResponseWriter, r *http.Request) {
 	var payload models.IncidentPayload
@@ -47,22 +59,7 @@ func (h *TriageHandler) TriageIncident(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
-	log := strings.ToUpper(payload.Logs)
-
-	var severity, category, action string
-	if strings.Contains(log, "FATAL") || strings.Contains(log, "OOM") || strings.Contains(log, "PANIC") {
-		severity = "SEV-1"
-		category = "INFRASTRUCTURE_FAILURE"
-		action = "Trigger automated container restart and notify on-call SRE via PagerDuty."
-	} else if strings.Contains(log, "TIMEOUT") || strings.Contains(log, "504") || strings.Contains(log, "DEADLOCK") {
-		severity = "SEV-2"
-		category = "DOWNSTREAM_DEGRADATION"
-		action = "Scale upstream replicas and inspect downstream connection pools."
-	} else {
-		severity = "SEV-3"
-		category = "TRANSIENT_ANOMALY"
-		action = "Route to service backlog; monitor error budget depletion rate."
-	}
+	severity, category, action := classifyLogs(payload.Logs)
 
 	duration := time.Since(start)
 	service := payload.Service
