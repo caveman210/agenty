@@ -1,3 +1,12 @@
+/**
+ * @file internal/incident/service.go
+ * @brief Incident lifecycle business logic and atomic audit recording.
+ * @details Keeps state-machine rules, input validation, ID generation, and audit
+ *          entry creation out of the storage layer. Every mutating call wraps its
+ *          reads, validation, update, and AppendAudit inside Store.WithTx so state
+ *          and audit history remain all-or-nothing.
+ *          Wiring: api.IncidentHandler -> incident.Service -> incident.Store (WithTx).
+ */
 package incident
 
 import (
@@ -9,6 +18,8 @@ import (
 
 	"agenty/internal/models"
 )
+
+// --- Lifecycle rules and input ---
 
 // allowedTransitions defines the legal incident lifecycle state graph.
 var allowedTransitions = map[models.IncidentState]map[models.IncidentState]bool{
@@ -44,6 +55,8 @@ type CreateInput struct {
 	ActionRec     string
 	Actor         string
 }
+
+// --- Service constructor and use cases ---
 
 // Service enforces incident lifecycle rules and writes audit entries atomically via Store.WithTx.
 type Service struct {
@@ -218,6 +231,8 @@ func (s *Service) Audit(ctx context.Context, id string) ([]models.AuditEntry, er
 	}
 	return out, nil
 }
+
+// --- Internal helpers ---
 
 func (s *Service) newAudit(incidentID, action, actor string, from, to models.IncidentState, note string, ts time.Time) *models.AuditEntry {
 	return &models.AuditEntry{

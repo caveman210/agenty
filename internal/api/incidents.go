@@ -1,3 +1,13 @@
+/**
+ * @file internal/api/incidents.go
+ * @brief HTTP handlers for Slice 1 incident lifecycle endpoints (unauthenticated for now).
+ * @details File layout:
+ *          1. IncidentHandler struct, constructor, and request payload DTOs.
+ *          2. CRUD handlers (Create, List, Get).
+ *          3. Lifecycle action handlers (Assign, Transition factory, Audit).
+ *          4. Error mapping from internal/incident sentinel errors to HTTP status codes.
+ *          Wiring: router.go -> IncidentHandler -> incident.Service (plus TriageHandler for metrics).
+ */
 package api
 
 import (
@@ -9,6 +19,8 @@ import (
 	"agenty/internal/incident"
 	"agenty/internal/models"
 )
+
+// --- 1. Handler and request DTOs ---
 
 // IncidentHandler exposes unauthenticated Slice 1 incident lifecycle endpoints.
 type IncidentHandler struct {
@@ -40,6 +52,8 @@ type transitionRequest struct {
 	Actor string `json:"actor"`
 	Note  string `json:"note"`
 }
+
+// --- 2. CRUD handlers ---
 
 // Create handles POST /api/v1/incidents (unauthenticated for Slice 1).
 func (h *IncidentHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +116,8 @@ func (h *IncidentHandler) Get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, inc)
 }
 
+// --- 3. Lifecycle and audit handlers ---
+
 // Assign handles POST /api/v1/incidents/{id}/assign (unauthenticated for Slice 1).
 func (h *IncidentHandler) Assign(w http.ResponseWriter, r *http.Request) {
 	var req assignRequest
@@ -143,6 +159,8 @@ func (h *IncidentHandler) Audit(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, entries)
 }
+
+// --- 4. Domain-to-HTTP error mapping ---
 
 func writeIncidentError(w http.ResponseWriter, err error) {
 	switch {

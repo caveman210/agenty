@@ -1,3 +1,14 @@
+/**
+ * @file internal/incident/store.go
+ * @brief Storage contract (CRUD + WithTx) and thread-safe in-memory implementation.
+ * @details File layout:
+ *          1. Sentinel errors (ErrNotFound, ErrInvalidTransition, ErrValidation, ErrAlreadyExists).
+ *          2. ListFilter & Store interface (consumed by incident.Service and future DB adapters).
+ *          3. MemoryStore: standalone thread-safe operations + snapshot-based WithTx.
+ *          4. memoryTx: staged transaction view active while MemoryStore.WithTx holds the lock.
+ *          5. Shared map helpers (*InMaps / *FromMaps) and deep-copy helpers (clone*).
+ *          Wiring: incident.NewStore -> MemoryStore -> incident.NewService(store).
+ */
 package incident
 
 import (
@@ -11,6 +22,8 @@ import (
 	"agenty/internal/models"
 )
 
+// --- 1. Sentinel errors ---
+
 var (
 	// ErrNotFound indicates the requested incident does not exist.
 	ErrNotFound = errors.New("incident not found")
@@ -21,6 +34,8 @@ var (
 	// ErrAlreadyExists indicates an incident with the same ID already exists.
 	ErrAlreadyExists = errors.New("incident already exists")
 )
+
+// --- 2. Storage contract ---
 
 // ListFilter filters incidents returned by List.
 type ListFilter struct {
@@ -41,6 +56,8 @@ type Store interface {
 	// WithTx runs fn atomically; rolls back all changes if fn returns an error.
 	WithTx(ctx context.Context, fn func(tx Store) error) error
 }
+
+// --- 3. In-memory Store implementation ---
 
 // MemoryStore is a thread-safe in-memory Store with rollback-capable transactions.
 type MemoryStore struct {
@@ -131,6 +148,8 @@ func (s *MemoryStore) WithTx(ctx context.Context, fn func(tx Store) error) error
 	return nil
 }
 
+// --- 4. Staged transaction view ---
+
 // memoryTx operates on staged maps while MemoryStore.WithTx holds the write lock.
 type memoryTx struct {
 	incidents map[string]models.Incident
@@ -186,6 +205,8 @@ func (t *memoryTx) WithTx(ctx context.Context, fn func(tx Store) error) error {
 	}
 	return fn(t)
 }
+
+// --- 5. Shared map and clone helpers ---
 
 func createInMaps(incidents map[string]models.Incident, inc *models.Incident) error {
 	if inc == nil || inc.ID == "" {

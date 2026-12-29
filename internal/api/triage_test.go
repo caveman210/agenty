@@ -1,3 +1,7 @@
+/**
+ * @file internal/api/triage_test.go
+ * @brief HTTP tests for stateless triage rules, /actuator/health, /actuator/info, and /actuator/prometheus.
+ */
 package api
 
 import (
@@ -8,11 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"agenty/internal/incident"
 	"agenty/internal/models"
 )
 
 func TestTriageRules(t *testing.T) {
-	router := NewRouter()
+	router := NewRouter(incident.NewMemoryStore())
 
 	cases := []struct {
 		name     string
@@ -65,7 +70,7 @@ func TestTriageRules(t *testing.T) {
 }
 
 func TestActuatorHealthAndInfo(t *testing.T) {
-	router := NewRouter()
+	router := NewRouter(incident.NewMemoryStore())
 
 	for _, path := range []string{"/actuator/health", "/actuator/info"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)

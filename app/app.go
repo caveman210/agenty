@@ -1,3 +1,11 @@
+/**
+ * @file app/app.go
+ * @brief Application bootstrap and HTTP server lifecycle management.
+ * @details Configures structured logging (slog), instantiates the storage backend
+ *          via incident.NewStore, mounts api.NewRouter, and handles graceful
+ *          SIGINT/SIGTERM shutdown.
+ *          Wiring: cmd/agenty -> app.New() -> incident.NewStore() -> api.NewRouter().
+ */
 package app
 
 import (
@@ -11,6 +19,7 @@ import (
 	"time"
 
 	"agenty/internal/api"
+	"agenty/internal/incident"
 )
 
 const defaultPort = 8080
@@ -20,17 +29,26 @@ type App struct {
 	Server *http.Server
 }
 
-// New creates a new App configured with logging and the HTTP router.
-func New(debug bool) (*App, error) {
+// New creates a new App configured with logging, storage, and the HTTP router.
+func New(debug bool, storeKind string) (*App, error) {
 	level := slog.LevelInfo
 	if debug {
 		level = slog.LevelDebug
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
+	if storeKind == "" {
+		storeKind = "memory"
+	}
+	store, err := incident.NewStore(storeKind)
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("store initialized", "backend", storeKind)
+
 	srv := &http.Server{
 		Addr:         fmt.Sprintf(":%d", defaultPort),
-		Handler:      api.NewRouter(),
+		Handler:      api.NewRouter(store),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,

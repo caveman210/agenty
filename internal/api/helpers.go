@@ -1,3 +1,9 @@
+/**
+ * @file internal/api/helpers.go
+ * @brief Shared HTTP JSON encoding/decoding helpers for internal/api handlers.
+ * @details Enforces Content-Type: application/json and a 1 MB request body limit
+ *          (maxRequestBodySize) via http.MaxBytesReader.
+ */
 package api
 
 import (
