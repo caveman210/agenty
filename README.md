@@ -7,7 +7,7 @@ Agenty is a Go incident-triage and lifecycle service built as a learning DevOps 
 - **Stateless triage endpoint:** `POST /api/v1/incidents/triage` classifies log text using 3 deterministic rules (`SEV-1` for `FATAL`/`OOM`/`PANIC`, `SEV-2` for `TIMEOUT`/`504`/`DEADLOCK`, `SEV-3` fallback).
 - **Incident lifecycle:** `open -> acknowledged -> investigating -> resolved -> closed`, with controlled reopen (`resolved`/`closed -> open`, requiring a non-empty `note`).
 - **Append-only audit trail:** Every create, assign, and state transition records an immutable audit entry atomically via `Store.WithTx`.
-- **Portable storage interface:** `internal/incident.Store` defines CRUD methods + `WithTx` (with `context.Context`); business rules live in `internal/incident.Service`. Only `MemoryStore` (with rollback-on-error snapshots) is implemented right now.
+- **Portable storage interface:** `internal/incident.Store` defines CRUD methods + `WithTx` (with `context.Context`); business rules live in `internal/incident.Service`. Supports `MemoryStore` (default) and `SQLiteStore` (`modernc.org/sqlite`).
 - **Actuator & metrics endpoints:**
   - `GET /actuator/health`
   - `GET /actuator/info`
@@ -33,20 +33,22 @@ Agenty is a Go incident-triage and lifecycle service built as a learning DevOps 
 
 ```sh
 # Enter dev environment (or use `nix shell nixpkgs#go`)
-AGENTY_STORE=memory go run ./cmd/agenty   # listens on :8080 (set DEBUG=1 for debug logs)
+AGENTY_STORE=memory go run ./cmd/agenty                               # default (in-memory)
+AGENTY_STORE=sqlite AGENTY_SQLITE_PATH=agenty.db go run ./cmd/agenty  # persistent SQLite
 go test -race -v ./...
 go vet ./...
 ```
 
 Configuration:
-- `AGENTY_STORE`: storage backend selector (default: `memory`; currently only `memory` is implemented, and unknown values fail startup).
+- `AGENTY_STORE`: storage backend selector (`memory` default, or `sqlite`; unknown values fail startup).
+- `AGENTY_SQLITE_PATH`: path to the SQLite database file when `AGENTY_STORE=sqlite` (default: `agenty.db`).
 - `DEBUG`: any non-empty value enables debug logging.
 
 [prometheus.yml](prometheus.yml) scrapes `host.containers.internal:8080/actuator/prometheus` every 5 seconds for running Prometheus alongside Agenty in Podman.
 
 ## Current limitations
 
-- **In-memory only:** Data is lost on restart (SQLite/Postgres adapters are not implemented yet).
+- **Memory default:** Data is lost on restart unless `AGENTY_STORE=sqlite` is set (Postgres/other adapters are not implemented yet).
 - **Unauthenticated:** All endpoints are open; `actor` is caller-supplied until auth is implemented.
 - **Deterministic 3-rule classifier:** No webhooks, GitHub integration, on-call scheduling, notifications, UI, or AI analysis yet.
 - **No automated remediation:** Recommendations are text only; nothing is executed.

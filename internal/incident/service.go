@@ -11,9 +11,10 @@ package incident
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"agenty/internal/models"
@@ -60,9 +61,7 @@ type CreateInput struct {
 
 // Service enforces incident lifecycle rules and writes audit entries atomically via Store.WithTx.
 type Service struct {
-	store     Store
-	nextIncID atomic.Uint64
-	nextAudID atomic.Uint64
+	store Store
 }
 
 // NewService creates a Service backed by the given Store.
@@ -83,8 +82,13 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (models.Incident, 
 	actor := normalizeActor(in.Actor)
 	now := time.Now().UTC()
 
+	id, err := randomID("inc")
+	if err != nil {
+		return models.Incident{}, fmt.Errorf("generate incident id: %w", err)
+	}
+
 	inc := models.Incident{
-		ID:            fmt.Sprintf("inc-%d", s.nextIncID.Add(1)),
+		ID:            id,
 		Title:         title,
 		Description:   strings.TrimSpace(in.Description),
 		Service:       service,
@@ -97,11 +101,15 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (models.Incident, 
 		UpdatedAt:     now,
 	}
 
-	err := s.store.WithTx(ctx, func(tx Store) error {
+	err = s.store.WithTx(ctx, func(tx Store) error {
 		if err := tx.Create(ctx, &inc); err != nil {
 			return err
 		}
-		return tx.AppendAudit(ctx, s.newAudit(inc.ID, "created", actor, "", models.StateOpen, inc.Title, now))
+		entry, err := s.newAudit(inc.ID, "created", actor, "", models.StateOpen, inc.Title, now)
+		if err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, entry)
 	})
 	if err != nil {
 		return models.Incident{}, err
@@ -157,7 +165,11 @@ func (s *Service) Assign(ctx context.Context, id, assignee, actor, note string) 
 		if note != "" {
 			entryNote = fmt.Sprintf("%s: %s", entryNote, note)
 		}
-		if err := tx.AppendAudit(ctx, s.newAudit(id, "assigned", actor, inc.State, inc.State, entryNote, now)); err != nil {
+		entry, err := s.newAudit(id, "assigned", actor, inc.State, inc.State, entryNote, now)
+		if err != nil {
+			return err
+		}
+		if err := tx.AppendAudit(ctx, entry); err != nil {
 			return err
 		}
 		updated = cloneIncident(*inc)
@@ -207,7 +219,11 @@ func (s *Service) Transition(ctx context.Context, id string, to models.IncidentS
 		if err := tx.Update(ctx, inc); err != nil {
 			return err
 		}
-		if err := tx.AppendAudit(ctx, s.newAudit(id, action, actor, from, to, note, now)); err != nil {
+		entry, err := s.newAudit(id, action, actor, from, to, note, now)
+		if err != nil {
+			return err
+		}
+		if err := tx.AppendAudit(ctx, entry); err != nil {
 			return err
 		}
 		updated = cloneIncident(*inc)
@@ -234,9 +250,13 @@ func (s *Service) Audit(ctx context.Context, id string) ([]models.AuditEntry, er
 
 // --- Internal helpers ---
 
-func (s *Service) newAudit(incidentID, action, actor string, from, to models.IncidentState, note string, ts time.Time) *models.AuditEntry {
+func (s *Service) newAudit(incidentID, action, actor string, from, to models.IncidentState, note string, ts time.Time) (*models.AuditEntry, error) {
+	id, err := randomID("aud")
+	if err != nil {
+		return nil, fmt.Errorf("generate audit id: %w", err)
+	}
 	return &models.AuditEntry{
-		ID:         fmt.Sprintf("aud-%d", s.nextAudID.Add(1)),
+		ID:         id,
 		IncidentID: incidentID,
 		Action:     action,
 		Actor:      actor,
@@ -244,7 +264,16 @@ func (s *Service) newAudit(incidentID, action, actor string, from, to models.Inc
 		ToState:    to,
 		Note:       note,
 		Timestamp:  ts,
+	}, nil
+}
+
+// randomID generates a restart-safe identifier formatted as "<prefix>-<16hex>".
+func randomID(prefix string) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
 	}
+	return prefix + "-" + hex.EncodeToString(b[:]), nil
 }
 
 func normalizeActor(actor string) string {

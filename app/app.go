@@ -3,7 +3,7 @@
  * @brief Application bootstrap and HTTP server lifecycle management.
  * @details Configures structured logging (slog), instantiates the storage backend
  *          via incident.NewStore, mounts api.NewRouter, and handles graceful
- *          SIGINT/SIGTERM shutdown.
+ *          SIGINT/SIGTERM shutdown (including closing the store if it implements io.Closer).
  *          Wiring: cmd/agenty -> app.New() -> incident.NewStore() -> api.NewRouter().
  */
 package app
@@ -11,10 +11,12 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,24 +29,33 @@ const defaultPort = 8080
 // App holds application dependencies and manages the HTTP server lifecycle.
 type App struct {
 	Server *http.Server
+	store  incident.Store
 }
 
 // New creates a new App configured with logging, storage, and the HTTP router.
-func New(debug bool, storeKind string) (*App, error) {
+func New(debug bool, storeKind, sqlitePath string) (*App, error) {
 	level := slog.LevelInfo
 	if debug {
 		level = slog.LevelDebug
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
-	if storeKind == "" {
-		storeKind = "memory"
+	normalized := strings.ToLower(strings.TrimSpace(storeKind))
+	if normalized == "" {
+		normalized = "memory"
 	}
-	store, err := incident.NewStore(storeKind)
+	store, err := incident.NewStore(normalized, sqlitePath)
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("store initialized", "backend", storeKind)
+	if normalized == "sqlite" {
+		if strings.TrimSpace(sqlitePath) == "" {
+			sqlitePath = "agenty.db"
+		}
+		slog.Info("store initialized", "backend", normalized, "path", sqlitePath)
+	} else {
+		slog.Info("store initialized", "backend", normalized)
+	}
 
 	srv := &http.Server{
 		Addr:         fmt.Sprintf(":%d", defaultPort),
@@ -54,7 +65,7 @@ func New(debug bool, storeKind string) (*App, error) {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	return &App{Server: srv}, nil
+	return &App{Server: srv, store: store}, nil
 }
 
 // Run starts the HTTP server and blocks until a shutdown signal is received.
@@ -82,6 +93,11 @@ func (a *App) Run(ctx context.Context) error {
 
 	if err := a.Server.Shutdown(shutdownCtx); err != nil {
 		slog.Error("server shutdown error", "error", err)
+	}
+	if closer, ok := a.store.(io.Closer); ok {
+		if err := closer.Close(); err != nil {
+			slog.Error("store close error", "error", err)
+		}
 	}
 
 	slog.Info("shutdown complete")

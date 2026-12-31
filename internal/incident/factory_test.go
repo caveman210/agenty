@@ -4,11 +4,15 @@
  */
 package incident
 
-import "testing"
+import (
+	"io"
+	"path/filepath"
+	"testing"
+)
 
 func TestNewStore(t *testing.T) {
 	for _, kind := range []string{"", "memory", " MEMORY "} {
-		store, err := NewStore(kind)
+		store, err := NewStore(kind, "")
 		if err != nil {
 			t.Fatalf("NewStore(%q) unexpected error: %v", kind, err)
 		}
@@ -17,8 +21,22 @@ func TestNewStore(t *testing.T) {
 		}
 	}
 
-	for _, kind := range []string{"sqlite", "postgres", "redis"} {
-		if _, err := NewStore(kind); err == nil {
+	dbPath := filepath.Join(t.TempDir(), "factory.db")
+	store, err := NewStore("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("NewStore(sqlite) unexpected error: %v", err)
+	}
+	if store == nil {
+		t.Fatal("NewStore(sqlite) returned nil store")
+	}
+	if closer, ok := store.(io.Closer); ok {
+		if err := closer.Close(); err != nil {
+			t.Fatalf("close sqlite store: %v", err)
+		}
+	}
+
+	for _, kind := range []string{"postgres", "redis"} {
+		if _, err := NewStore(kind, ""); err == nil {
 			t.Fatalf("NewStore(%q) expected error, got nil", kind)
 		}
 	}
