@@ -61,6 +61,9 @@ func NewRouter(store incident.Store) http.Handler {
 	mux.HandleFunc("POST /api/v1/incidents/{id}/close", incidents.Transition(models.StateClosed))
 	mux.HandleFunc("POST /api/v1/incidents/{id}/reopen", incidents.Transition(models.StateOpen))
 	mux.HandleFunc("GET /api/v1/incidents/{id}/audit", incidents.Audit)
+	mux.HandleFunc("POST /api/v1/incidents/{id}/participants", incidents.AddParticipant)
+	mux.HandleFunc("GET /api/v1/incidents/{id}/participants", incidents.ListParticipants)
+	mux.HandleFunc("DELETE /api/v1/incidents/{id}/participants/{participantID}", incidents.RemoveParticipant)
 
 	return requestLogger(mux)
 }

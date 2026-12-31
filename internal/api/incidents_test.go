@@ -125,3 +125,67 @@ func TestIncidentLifecycleAPI(t *testing.T) {
 		t.Fatalf("expected worker SEV-1 counter in metrics:\n%s", rec.Body.String())
 	}
 }
+
+func TestParticipantsAPI(t *testing.T) {
+	router := NewRouter(incident.NewMemoryStore())
+
+	rec := doJSON(t, router, http.MethodPost, "/api/v1/incidents",
+		`{"title":"slow query","service":"db","environment":"prod","actor":"alice"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var inc models.Incident
+	if err := json.NewDecoder(rec.Body).Decode(&inc); err != nil {
+		t.Fatalf("decode incident: %v", err)
+	}
+
+	// Add an AI co-programmer participant.
+	rec = doJSON(t, router, http.MethodPost, "/api/v1/incidents/"+inc.ID+"/participants",
+		`{"identity":"agent:agenty-helper","role":"co-programmer","actor":"alice","note":"diagnosis"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add participant expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var p models.Participant
+	if err := json.NewDecoder(rec.Body).Decode(&p); err != nil {
+		t.Fatalf("decode participant: %v", err)
+	}
+
+	// Duplicate (identity, role) returns 409 Conflict.
+	rec = doJSON(t, router, http.MethodPost, "/api/v1/incidents/"+inc.ID+"/participants",
+		`{"identity":"agent:agenty-helper","role":"co-programmer","actor":"alice"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate participant expected 409, got %d", rec.Code)
+	}
+
+	// Invalid role returns 400 Bad Request.
+	rec = doJSON(t, router, http.MethodPost, "/api/v1/incidents/"+inc.ID+"/participants",
+		`{"identity":"bob","role":"invalid","actor":"alice"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid role expected 400, got %d", rec.Code)
+	}
+
+	// List participants.
+	rec = doJSON(t, router, http.MethodGet, "/api/v1/incidents/"+inc.ID+"/participants", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list participants expected 200, got %d", rec.Code)
+	}
+	var listed []models.Participant
+	if err := json.NewDecoder(rec.Body).Decode(&listed); err != nil {
+		t.Fatalf("decode participants: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != p.ID {
+		t.Fatalf("unexpected participants list: %+v", listed)
+	}
+
+	// Delete participant with actor/note query parameters.
+	rec = doJSON(t, router, http.MethodDelete, "/api/v1/incidents/"+inc.ID+"/participants/"+p.ID+"?actor=alice&note=done", "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete participant expected 204, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Deleting again returns 404 Not Found.
+	rec = doJSON(t, router, http.MethodDelete, "/api/v1/incidents/"+inc.ID+"/participants/"+p.ID, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing delete expected 404, got %d", rec.Code)
+	}
+}

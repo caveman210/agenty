@@ -4,6 +4,7 @@
  * @details Holds pure structs and constants with no dependencies on HTTP or storage:
  *          - IncidentPayload / TriageResult: used by POST /api/v1/incidents/triage.
  *          - IncidentState / Incident / AuditEntry: used by internal/incident and internal/api.
+ *          - ParticipantRole / Participant: multi-role tracking (humans, AI agents, service accounts).
  */
 package models
 
@@ -72,4 +73,35 @@ type AuditEntry struct {
 	ToState    IncidentState `json:"toState,omitempty"`
 	Note       string        `json:"note,omitempty"`
 	Timestamp  time.Time     `json:"timestamp"`
+}
+
+// ParticipantRole identifies a participant's role on an incident.
+type ParticipantRole string
+
+const (
+	RoleAssignee     ParticipantRole = "assignee"
+	RoleCoProgrammer ParticipantRole = "co-programmer"
+	RoleEvaluator    ParticipantRole = "evaluator"
+	RoleMaintainer   ParticipantRole = "maintainer"
+	RoleReporter     ParticipantRole = "reporter"
+)
+
+// IsValid reports whether r is a recognized participant role.
+func (r ParticipantRole) IsValid() bool {
+	switch r {
+	case RoleAssignee, RoleCoProgrammer, RoleEvaluator, RoleMaintainer, RoleReporter:
+		return true
+	default:
+		return false
+	}
+}
+
+// Participant records a human, AI agent, or service account attached to an incident.
+type Participant struct {
+	ID         string          `json:"id"`
+	IncidentID string          `json:"incidentId"`
+	Identity   string          `json:"identity"`
+	Role       ParticipantRole `json:"role"`
+	AddedAt    time.Time       `json:"addedAt"`
+	AddedBy    string          `json:"addedBy"`
 }

@@ -53,6 +53,13 @@ type transitionRequest struct {
 	Note  string `json:"note"`
 }
 
+type addParticipantRequest struct {
+	Identity string                 `json:"identity"`
+	Role     models.ParticipantRole `json:"role"`
+	Actor    string                 `json:"actor"`
+	Note     string                 `json:"note"`
+}
+
 // --- 2. CRUD handlers ---
 
 // Create handles POST /api/v1/incidents (unauthenticated for Slice 1).
@@ -160,13 +167,49 @@ func (h *IncidentHandler) Audit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entries)
 }
 
+// AddParticipant handles POST /api/v1/incidents/{id}/participants (unauthenticated for Slice 1).
+func (h *IncidentHandler) AddParticipant(w http.ResponseWriter, r *http.Request) {
+	var req addParticipantRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	p, err := h.service.AddParticipant(r.Context(), r.PathValue("id"), req.Identity, req.Role, req.Actor, req.Note)
+	if err != nil {
+		writeIncidentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, p)
+}
+
+// ListParticipants handles GET /api/v1/incidents/{id}/participants.
+func (h *IncidentHandler) ListParticipants(w http.ResponseWriter, r *http.Request) {
+	items, err := h.service.ListParticipants(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeIncidentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+// RemoveParticipant handles DELETE /api/v1/incidents/{id}/participants/{participantID} (unauthenticated for Slice 1).
+func (h *IncidentHandler) RemoveParticipant(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	err := h.service.RemoveParticipant(r.Context(), r.PathValue("id"), r.PathValue("participantID"), q.Get("actor"), q.Get("note"))
+	if err != nil {
+		writeIncidentError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // --- 4. Domain-to-HTTP error mapping ---
 
 func writeIncidentError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, incident.ErrNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, incident.ErrInvalidTransition):
+	case errors.Is(err, incident.ErrInvalidTransition), errors.Is(err, incident.ErrAlreadyExists):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, incident.ErrValidation):
 		writeError(w, http.StatusBadRequest, err.Error())

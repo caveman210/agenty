@@ -139,7 +139,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter) ([]models.Inciden
 	return out, nil
 }
 
-// Assign updates an incident's assignee and appends an audit entry atomically.
+// Assign updates an incident's primary assignee participant, syncs Incident.Assignee, and records audit entries atomically.
 func (s *Service) Assign(ctx context.Context, id, assignee, actor, note string) (models.Incident, error) {
 	assignee = strings.TrimSpace(assignee)
 	if assignee == "" {
@@ -155,12 +155,9 @@ func (s *Service) Assign(ctx context.Context, id, assignee, actor, note string) 
 		if err != nil {
 			return err
 		}
-		inc.Assignee = assignee
-		inc.UpdatedAt = now
-		if err := tx.Update(ctx, inc); err != nil {
+		if err := s.replaceAssigneeTx(ctx, tx, inc, assignee, actor, note, now); err != nil {
 			return err
 		}
-
 		entryNote := fmt.Sprintf("assigned to %s", assignee)
 		if note != "" {
 			entryNote = fmt.Sprintf("%s: %s", entryNote, note)
@@ -179,6 +176,135 @@ func (s *Service) Assign(ctx context.Context, id, assignee, actor, note string) 
 		return models.Incident{}, err
 	}
 	return updated, nil
+}
+
+// AddParticipant attaches a human, AI agent, or service account to an incident and audits the change atomically.
+func (s *Service) AddParticipant(ctx context.Context, incidentID, identity string, role models.ParticipantRole, actor, note string) (models.Participant, error) {
+	identity = strings.TrimSpace(identity)
+	if identity == "" {
+		return models.Participant{}, fmt.Errorf("%w: identity is required", ErrValidation)
+	}
+	if !role.IsValid() {
+		return models.Participant{}, fmt.Errorf("%w: invalid role %q", ErrValidation, role)
+	}
+	actor = normalizeActor(actor)
+	note = strings.TrimSpace(note)
+	now := time.Now().UTC()
+
+	var created models.Participant
+	err := s.store.WithTx(ctx, func(tx Store) error {
+		inc, err := tx.Get(ctx, incidentID)
+		if err != nil {
+			return err
+		}
+		if role == models.RoleAssignee {
+			existing, err := tx.ListParticipants(ctx, incidentID)
+			if err != nil {
+				return err
+			}
+			for _, p := range existing {
+				if p.Role == models.RoleAssignee {
+					if p.Identity == identity {
+						return ErrAlreadyExists
+					}
+					if err := s.removeParticipantAndAuditTx(ctx, tx, p, actor, "replaced by "+identity, now); err != nil {
+						return err
+					}
+				}
+			}
+			inc.Assignee = identity
+			inc.UpdatedAt = now
+			if err := tx.Update(ctx, inc); err != nil {
+				return err
+			}
+		}
+
+		pid, err := randomID("prt")
+		if err != nil {
+			return fmt.Errorf("generate participant id: %w", err)
+		}
+		p := models.Participant{
+			ID:         pid,
+			IncidentID: incidentID,
+			Identity:   identity,
+			Role:       role,
+			AddedAt:    now,
+			AddedBy:    actor,
+		}
+		if err := tx.AddParticipant(ctx, &p); err != nil {
+			return err
+		}
+
+		entryNote := fmt.Sprintf("added %s (%s)", identity, role)
+		if note != "" {
+			entryNote = fmt.Sprintf("%s: %s", entryNote, note)
+		}
+		entry, err := s.newAudit(incidentID, "participant_added", actor, inc.State, inc.State, entryNote, now)
+		if err != nil {
+			return err
+		}
+		if err := tx.AppendAudit(ctx, entry); err != nil {
+			return err
+		}
+		created = p
+		return nil
+	})
+	if err != nil {
+		return models.Participant{}, err
+	}
+	return created, nil
+}
+
+// RemoveParticipant detaches a participant from an incident, clearing Incident.Assignee if needed, and audits atomically.
+func (s *Service) RemoveParticipant(ctx context.Context, incidentID, participantID, actor, note string) error {
+	actor = normalizeActor(actor)
+	note = strings.TrimSpace(note)
+	now := time.Now().UTC()
+
+	return s.store.WithTx(ctx, func(tx Store) error {
+		inc, err := tx.Get(ctx, incidentID)
+		if err != nil {
+			return err
+		}
+		list, err := tx.ListParticipants(ctx, incidentID)
+		if err != nil {
+			return err
+		}
+		var target *models.Participant
+		for _, p := range list {
+			if p.ID == participantID {
+				target = p
+				break
+			}
+		}
+		if target == nil {
+			return ErrNotFound
+		}
+		if err := s.removeParticipantAndAuditTx(ctx, tx, target, actor, note, now); err != nil {
+			return err
+		}
+		if target.Role == models.RoleAssignee {
+			inc.Assignee = ""
+			inc.UpdatedAt = now
+			if err := tx.Update(ctx, inc); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ListParticipants returns all participants currently attached to an incident.
+func (s *Service) ListParticipants(ctx context.Context, incidentID string) ([]models.Participant, error) {
+	items, err := s.store.ListParticipants(ctx, incidentID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.Participant, len(items))
+	for i, p := range items {
+		out[i] = *p
+	}
+	return out, nil
 }
 
 // Transition validates and applies a state change with an audit entry atomically.
@@ -249,6 +375,63 @@ func (s *Service) Audit(ctx context.Context, id string) ([]models.AuditEntry, er
 }
 
 // --- Internal helpers ---
+
+func (s *Service) replaceAssigneeTx(ctx context.Context, tx Store, inc *models.Incident, assignee, actor, note string, now time.Time) error {
+	existing, err := tx.ListParticipants(ctx, inc.ID)
+	if err != nil {
+		return err
+	}
+	alreadyAssigned := false
+	for _, p := range existing {
+		if p.Role == models.RoleAssignee {
+			if p.Identity == assignee {
+				alreadyAssigned = true
+				continue
+			}
+			if err := s.removeParticipantAndAuditTx(ctx, tx, p, actor, "replaced by "+assignee, now); err != nil {
+				return err
+			}
+		}
+	}
+	if !alreadyAssigned {
+		pid, err := randomID("prt")
+		if err != nil {
+			return fmt.Errorf("generate participant id: %w", err)
+		}
+		if err := tx.AddParticipant(ctx, &models.Participant{
+			ID:         pid,
+			IncidentID: inc.ID,
+			Identity:   assignee,
+			Role:       models.RoleAssignee,
+			AddedAt:    now,
+			AddedBy:    actor,
+		}); err != nil {
+			return err
+		}
+	}
+	inc.Assignee = assignee
+	inc.UpdatedAt = now
+	return tx.Update(ctx, inc)
+}
+
+func (s *Service) removeParticipantAndAuditTx(ctx context.Context, tx Store, p *models.Participant, actor, note string, now time.Time) error {
+	if err := tx.RemoveParticipant(ctx, p.IncidentID, p.ID); err != nil {
+		return err
+	}
+	inc, err := tx.Get(ctx, p.IncidentID)
+	if err != nil {
+		return err
+	}
+	entryNote := fmt.Sprintf("removed %s (%s)", p.Identity, p.Role)
+	if note != "" {
+		entryNote = fmt.Sprintf("%s: %s", entryNote, note)
+	}
+	entry, err := s.newAudit(p.IncidentID, "participant_removed", actor, inc.State, inc.State, entryNote, now)
+	if err != nil {
+		return err
+	}
+	return tx.AppendAudit(ctx, entry)
+}
 
 func (s *Service) newAudit(incidentID, action, actor string, from, to models.IncidentState, note string, ts time.Time) (*models.AuditEntry, error) {
 	id, err := randomID("aud")

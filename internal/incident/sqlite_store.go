@@ -59,6 +59,19 @@ CREATE TABLE IF NOT EXISTS audit_entries (
 
 CREATE INDEX IF NOT EXISTS idx_audit_entries_incident_id
     ON audit_entries (incident_id);
+
+CREATE TABLE IF NOT EXISTS participants (
+    id          TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL REFERENCES incidents(id) ON DELETE RESTRICT,
+    identity    TEXT NOT NULL,
+    role        TEXT NOT NULL,
+    added_at    TEXT NOT NULL,
+    added_by    TEXT NOT NULL,
+    UNIQUE (incident_id, identity, role)
+);
+
+CREATE INDEX IF NOT EXISTS idx_participants_incident_id
+    ON participants (incident_id);
 `
 
 type sqlQuerier interface {
@@ -139,6 +152,18 @@ func (s *SQLiteStore) ListAudit(ctx context.Context, incidentID string) ([]*mode
 	return listAuditSQL(ctx, s.db, incidentID)
 }
 
+func (s *SQLiteStore) AddParticipant(ctx context.Context, p *models.Participant) error {
+	return addParticipantSQL(ctx, s.db, p)
+}
+
+func (s *SQLiteStore) RemoveParticipant(ctx context.Context, incidentID, participantID string) error {
+	return removeParticipantSQL(ctx, s.db, incidentID, participantID)
+}
+
+func (s *SQLiteStore) ListParticipants(ctx context.Context, incidentID string) ([]*models.Participant, error) {
+	return listParticipantsSQL(ctx, s.db, incidentID)
+}
+
 // WithTx executes fn inside a SQL transaction, rolling back on error or panic.
 func (s *SQLiteStore) WithTx(ctx context.Context, fn func(tx Store) error) (err error) {
 	sqlTx, err := s.db.BeginTx(ctx, nil)
@@ -195,6 +220,18 @@ func (t *sqliteTx) AppendAudit(ctx context.Context, entry *models.AuditEntry) er
 
 func (t *sqliteTx) ListAudit(ctx context.Context, incidentID string) ([]*models.AuditEntry, error) {
 	return listAuditSQL(ctx, t.tx, incidentID)
+}
+
+func (t *sqliteTx) AddParticipant(ctx context.Context, p *models.Participant) error {
+	return addParticipantSQL(ctx, t.tx, p)
+}
+
+func (t *sqliteTx) RemoveParticipant(ctx context.Context, incidentID, participantID string) error {
+	return removeParticipantSQL(ctx, t.tx, incidentID, participantID)
+}
+
+func (t *sqliteTx) ListParticipants(ctx context.Context, incidentID string) ([]*models.Participant, error) {
+	return listParticipantsSQL(ctx, t.tx, incidentID)
 }
 
 // WithTx executes fn directly within the already-open SQL transaction.
@@ -451,4 +488,97 @@ func formatTime(t time.Time) string {
 
 func isUniqueConstraintErr(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unique constraint failed")
+}
+
+func addParticipantSQL(ctx context.Context, q sqlQuerier, p *models.Participant) error {
+	if p == nil || p.ID == "" || p.IncidentID == "" {
+		return fmt.Errorf("%w: participant id and incident id are required", ErrValidation)
+	}
+
+	var exists int
+	if err := q.QueryRowContext(ctx, `SELECT 1 FROM incidents WHERE id = ?`, p.IncidentID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("check incident for participant: %w", err)
+	}
+
+	_, err := q.ExecContext(ctx, `
+		INSERT INTO participants (id, incident_id, identity, role, added_at, added_by)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		p.ID, p.IncidentID, p.Identity, string(p.Role), formatTime(p.AddedAt), p.AddedBy,
+	)
+	if err != nil {
+		if isUniqueConstraintErr(err) {
+			return ErrAlreadyExists
+		}
+		return fmt.Errorf("insert participant: %w", err)
+	}
+	return nil
+}
+
+func removeParticipantSQL(ctx context.Context, q sqlQuerier, incidentID, participantID string) error {
+	var exists int
+	if err := q.QueryRowContext(ctx, `SELECT 1 FROM incidents WHERE id = ?`, incidentID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("check incident for participant removal: %w", err)
+	}
+
+	res, err := q.ExecContext(ctx, `
+		DELETE FROM participants WHERE incident_id = ? AND id = ?`,
+		incidentID, participantID,
+	)
+	if err != nil {
+		return fmt.Errorf("delete participant: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete participant rows affected: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func listParticipantsSQL(ctx context.Context, q sqlQuerier, incidentID string) ([]*models.Participant, error) {
+	var exists int
+	if err := q.QueryRowContext(ctx, `SELECT 1 FROM incidents WHERE id = ?`, incidentID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("check incident for participant list: %w", err)
+	}
+
+	rows, err := q.QueryContext(ctx, `
+		SELECT id, incident_id, identity, role, added_at, added_by
+		FROM participants
+		WHERE incident_id = ?
+		ORDER BY rowid ASC`, incidentID)
+	if err != nil {
+		return nil, fmt.Errorf("list participants: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]*models.Participant, 0)
+	for rows.Next() {
+		var p models.Participant
+		var role, addedAt string
+		if err := rows.Scan(&p.ID, &p.IncidentID, &p.Identity, &role, &addedAt, &p.AddedBy); err != nil {
+			return nil, fmt.Errorf("scan participant: %w", err)
+		}
+		t, err := time.Parse(time.RFC3339Nano, addedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse participant added_at: %w", err)
+		}
+		p.Role = models.ParticipantRole(role)
+		p.AddedAt = t
+		out = append(out, &p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate participants: %w", err)
+	}
+	return out, nil
 }
